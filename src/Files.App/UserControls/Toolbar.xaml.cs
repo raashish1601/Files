@@ -26,6 +26,8 @@ namespace Files.App.UserControls
 		private readonly IAddItemService addItemService = Ioc.Default.GetRequiredService<IAddItemService>();
 		private bool isToolbarRefreshQueued;
 		private bool isRefreshingToolbar;
+		private HashSet<string> lastActiveToolbarContexts = new(StringComparer.Ordinal);
+		private bool hasActiveToolbarContextSnapshot;
 
 		[GeneratedDependencyProperty]
 		public partial NavigationToolbarViewModel? ViewModel { get; set; }
@@ -62,8 +64,51 @@ namespace Files.App.UserControls
 
 		private void Command_PropertyChanged(object? sender, PropertyChangedEventArgs e)
 		{
-			if (e.PropertyName is nameof(IRichCommand.IsExecutable))
+			if (e.PropertyName is nameof(IRichCommand.IsExecutable)
+				&& sender is IRichCommand command
+				&& ShouldRefreshForIsExecutableChange(command))
 				RequestToolbarRefresh();
+		}
+
+		private bool ShouldRefreshForIsExecutableChange(IRichCommand command)
+		{
+			if (!hasActiveToolbarContextSnapshot)
+				return true;
+
+			if (command.Code is CommandCodes.None || !command.IsAccessibleGlobally)
+				return false;
+
+			var contextId = ToolbarItemDescriptor.ResolveToolbarSectionId(command.Code.ToString(), Commands);
+			if (string.Equals(contextId, ToolbarDefaultsTemplate.AlwaysVisibleContextId, StringComparison.Ordinal))
+				return false;
+
+			var wasActive = lastActiveToolbarContexts.Contains(contextId);
+			var isActive = IsToolbarContextActive(contextId);
+			return wasActive != isActive;
+		}
+
+		private bool IsToolbarContextActive(string contextId)
+		{
+			if (string.Equals(contextId, ToolbarDefaultsTemplate.AlwaysVisibleContextId, StringComparison.Ordinal))
+				return true;
+
+			foreach (var command in Commands)
+			{
+				if (command.Code is CommandCodes.None || !command.IsAccessibleGlobally || !command.IsExecutable)
+					continue;
+
+				var resolvedContextId = ToolbarItemDescriptor.ResolveToolbarSectionId(command.Code.ToString(), Commands);
+				if (string.Equals(resolvedContextId, ToolbarDefaultsTemplate.RecycleBinContextId, StringComparison.Ordinal)
+					&& ViewModel?.InstanceViewModel?.IsPageTypeRecycleBin != true)
+				{
+					continue;
+				}
+
+				if (string.Equals(resolvedContextId, contextId, StringComparison.Ordinal))
+					return true;
+			}
+
+			return false;
 		}
 
 		private void RequestToolbarRefresh()
@@ -123,6 +168,8 @@ namespace Files.App.UserControls
 			ContextCommandBar.PrimaryCommands.Clear();
 			var activeContexts = GetActiveToolbarContexts();
 			var itemsByContext = ToolbarDefaultsTemplate.ResolveToolbarItemsByContext(UserSettingsService.AppearanceSettingsService);
+			hasActiveToolbarContextSnapshot = true;
+			lastActiveToolbarContexts = new HashSet<string>(activeContexts, StringComparer.Ordinal);
 
 			foreach (var contextId in ToolbarDefaultsTemplate.ContextOrder)
 			{
